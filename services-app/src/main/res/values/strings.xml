@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">PiperOS Services</string>
+    <string name="app_version">Services 1.0.0.PRE</string>
+    <string name="check_host">Kiểm tra PiperOS Tool</string>
+    <string name="service_not_checked">Chưa kiểm tra dịch vụ</string>
+    <string name="service_checking">Đang kiểm tra…</string>
+    <string name="host_installed">đã cài</string>
+    <string name="host_missing">chưa cài PiperOS Tool</string>
+    <string name="service_available">Services %1$s đang chạy; PiperOS Tool %2$s.</string>
+    <string name="service_unavailable">Dịch vụ hiện chưa sẵn sàng: %1$s</string>
+    <string name="unknown_error">lỗi không xác định</string>
+</resources>
