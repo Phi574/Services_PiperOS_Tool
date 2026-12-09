@@ -1,6 +1,6 @@
 # PiperOS Services
 
-PiperOS Services is the separately installed companion service for PiperOS Tool. Release 1.0.0.PRE (versionCode 100) includes the service APK and a small status/demo screen.
+PiperOS Services is a separately installed, launcher-hidden companion service for PiperOS Tool. Release 1.0.1.PRE (versionCode 101) delegates runtime health checks to PiperOS SDK and brokers background requests from the signed PiperOS Tool app.
 
 ## Three linked repositories
 

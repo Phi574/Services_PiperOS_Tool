@@ -22,6 +22,7 @@ class PiperOSServicesService : Service() {
         override fun request(operation: String?, payload: Bundle?): Bundle {
             val op = operation.orEmpty()
             if (op == PiperServicesSdk.OP_HEALTH) return healthResponse()
+            if (!isTrustedSdkRuntime()) return failure("Install the signed PiperOS SDK runtime to use Services")
             if (!isTrustedPiperOsAppCaller()) return failure("This operation is reserved for the signed PiperOS Tool app")
             return forwardToPiperOsApp(op, payload ?: Bundle())
         }
@@ -31,12 +32,20 @@ class PiperOSServicesService : Service() {
         if (intent?.action == PiperServicesSdk.ACTION_BIND) binder else null
 
     private fun healthResponse() = Bundle().apply {
-        putBoolean("ok", true)
+        val sdkStatus = PiperSdkRuntimeClient.check(applicationContext)
+        val sdkReady = sdkStatus.available
+        putBoolean("ok", sdkReady)
         putInt("service_api_version", PiperServicesSdk.SERVICE_API_VERSION)
         putString("service_version", SERVICE_VERSION)
         putStringArrayList("capabilities", arrayListOf("phone_assistant", "app_updates"))
+        putBoolean("sdk_runtime_installed", sdkReady)
+        putString("sdk_version", sdkStatus.version)
+        putLong("sdk_latency_ms", sdkStatus.latencyMs)
+        if (!sdkReady) putString("error", sdkStatus.error ?: "Install the PiperOS SDK runtime to use Services")
         putBoolean("piperostool_host_installed", isPiperOsHostInstalled())
     }
+
+    private fun isTrustedSdkRuntime(): Boolean = PiperSdkRuntimeClient.check(applicationContext).available
 
     private fun isPiperOsHostInstalled(): Boolean = runCatching {
         packageManager.getPackageInfo(PIPEROS_PACKAGE, 0)
@@ -100,7 +109,7 @@ class PiperOSServicesService : Service() {
     }
 
     companion object {
-        const val SERVICE_VERSION = "1.0.0.PRE"
+        const val SERVICE_VERSION = "1.0.1.PRE"
         private const val PIPEROS_PACKAGE = "com.piper.os.tool"
         private const val HOST_TIMEOUT_MS = 3_500L
         // SHA-256 of PiperOS Tool's established root certificate; its signing lineage remains trusted.
