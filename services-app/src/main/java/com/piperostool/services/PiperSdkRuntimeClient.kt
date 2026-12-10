@@ -45,9 +45,10 @@ internal object PiperSdkRuntimeClient {
                 val response = runCatching { runtime?.health() ?: throw IllegalStateException("SDK returned no Binder") }
                     .getOrElse { Bundle().apply { putBoolean("ok", false); putString("error", it.message) } }
                 val api = response.getInt("sdk_api_version", 0)
-                val ok = response.getBoolean("ok") && api == SDK_API_VERSION
-                finish(Status(ok, response.getString("sdk_version"),
-                    if (ok) null else response.getString("error") ?: "SDK API version mismatch"))
+                val version = response.getString("sdk_version")
+                val ok = response.getBoolean("ok") && api == SDK_API_VERSION && isVersionAtLeast(version, "1.0.3")
+                finish(Status(ok, version,
+                    if (ok) null else response.getString("error") ?: "PiperOS SDK 1.0.3 or newer is required"))
             }
             override fun onServiceDisconnected(name: ComponentName?) = finish(Status(false, error = "PiperOS SDK disconnected"))
             override fun onBindingDied(name: ComponentName?) = finish(Status(false, error = "PiperOS SDK binding died"))
@@ -76,6 +77,14 @@ internal object PiperSdkRuntimeClient {
             return Status(false, error = "PiperOS SDK runtime timed out", latencyMs = android.os.SystemClock.elapsedRealtime() - started)
         }
         return result
+    }
+
+    private fun isVersionAtLeast(actual: String?, minimum: String): Boolean {
+        val actualParts = Regex("\\d+").findAll(actual.orEmpty()).take(3).mapNotNull { it.value.toIntOrNull() }.toList()
+        val minimumParts = Regex("\\d+").findAll(minimum).take(3).mapNotNull { it.value.toIntOrNull() }.toList()
+        if (actualParts.size < 3 || minimumParts.size < 3) return false
+        for (index in 0..2) if (actualParts[index] != minimumParts[index]) return actualParts[index] > minimumParts[index]
+        return true
     }
 
     private fun isTrustedPackage(context: Context): Boolean {

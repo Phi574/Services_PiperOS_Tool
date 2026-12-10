@@ -16,8 +16,8 @@ android {
         applicationId = "com.piperostool.services"
         minSdk = 30
         targetSdk = 37
-        versionCode = 102
-        versionName = "1.0.2.PRE"
+        versionCode = 103
+        versionName = "1.0.3.PRE"
     }
     if (signingFile.isFile) {
         signingConfigs.create("piperRelease") {
@@ -45,4 +45,8 @@ android {
 
 kotlin { compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11 } }
 
-dependencies { implementation(project(":piper-services-sdk")) }
+dependencies {
+    implementation(project(":piper-services-sdk"))
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.work.runtime.ktx)
+}

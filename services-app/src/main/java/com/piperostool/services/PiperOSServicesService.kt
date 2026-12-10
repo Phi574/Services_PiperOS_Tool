@@ -9,20 +9,29 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.IBinder
 import com.piperos.services.sdk.IPiperServices
+import com.piperos.services.sdk.IPiperOSTool
 import com.piperos.services.sdk.PiperServicesSdk
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /** Separately signed IPC broker; private PiperOS app data never leaves the host application. */
 class PiperOSServicesService : Service() {
+    override fun onCreate() {
+        super.onCreate()
+        ServicesHealthAuditWork.schedule(this)
+    }
+
     private val bridgeExecutor = Executors.newCachedThreadPool()
+    private val retainedRootBindings = ConcurrentHashMap.newKeySet<ServiceConnection>()
     private val binder = object : IPiperServices.Stub() {
         override fun request(operation: String?, payload: Bundle?): Bundle {
             val op = operation.orEmpty()
             val result = when {
-                op == PiperServicesSdk.OP_HEALTH -> healthResponse()
+                op == PiperServicesSdk.OP_HEALTH && isTrustedHealthCaller() -> healthResponse()
+                op == PiperServicesSdk.OP_HEALTH -> failure("Untrusted caller for PiperOS Services health")
                 !isTrustedSdkRuntime() -> failure("Install the signed PiperOS SDK runtime to use Services")
                 !isTrustedPiperOsAppCaller() -> failure("This operation is reserved for the signed PiperOS Tool app")
                 else -> forwardToPiperOsApp(op, payload ?: Bundle())
@@ -30,10 +39,29 @@ class PiperOSServicesService : Service() {
             RuntimeLog.add(this@PiperOSServicesService, "${op.ifBlank { "unknown" }} · ${if (result.getBoolean("ok")) "ok" else "failed"}")
             return result
         }
+
+        override fun getPiperOSTool(): IPiperOSTool? {
+            if (!isTrustedSdkRuntime() || !isTrustedPiperOsAppCaller()) {
+                RuntimeLog.add(this@PiperOSServicesService, "feature_api · denied")
+                return null
+            }
+            val api = forwardToPiperOsRoot()
+            RuntimeLog.add(this@PiperOSServicesService, "feature_api · ${if (api != null) "connected" else "unavailable"}")
+            return api
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? =
         if (intent?.action == PiperServicesSdk.ACTION_BIND) binder else null
+
+    override fun onDestroy() {
+        retainedRootBindings.toList().forEach { connection ->
+            runCatching { unbindService(connection) }
+        }
+        retainedRootBindings.clear()
+        bridgeExecutor.shutdownNow()
+        super.onDestroy()
+    }
 
     private fun healthResponse() = Bundle().apply {
         val sdkStatus = PiperSdkRuntimeClient.check(applicationContext)
@@ -51,8 +79,23 @@ class PiperOSServicesService : Service() {
         putBoolean("piperostool_host_installed", isPiperOsHostInstalled())
         putBoolean("piperostool_host_reachable", toolReady)
         putString("piperostool_host_version", toolStatus.getString("tool_version"))
+        putInt("piperostool_api_version", toolStatus.getInt("tool_api_version", 0))
         putLong("piperostool_host_latency_ms", toolStatus.getLong("latency_ms", -1L))
         if (sdkReady && !toolReady) putString("error", toolStatus.getString("error") ?: "PiperOS Tool host is unavailable")
+    }
+
+    private fun isTrustedHealthCaller(): Boolean {
+        val callers = packageManager.getPackagesForUid(Binder.getCallingUid()).orEmpty()
+        return callers.any { caller ->
+            val cert = when (caller) {
+                packageName -> return@any true
+                PIPEROS_PACKAGE -> HOST_ROOT_CERT_SHA256
+                SDK_PACKAGE -> SDK_ROOT_CERT_SHA256
+                else -> return@any false
+            }
+            val digest = cert.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+            runCatching { packageManager.hasSigningCertificate(caller, digest, PackageManager.CERT_INPUT_SHA256) }.getOrDefault(false)
+        }
     }
 
     private fun isTrustedSdkRuntime(): Boolean = PiperSdkRuntimeClient.check(applicationContext).available
@@ -113,14 +156,58 @@ class PiperOSServicesService : Service() {
         }
     }
 
+    private fun forwardToPiperOsRoot(): IPiperOSTool? {
+        val latch = CountDownLatch(1)
+        val root = AtomicReference<IPiperOSTool?>(null)
+        val failure = AtomicReference<String?>(null)
+        lateinit var connection: ServiceConnection
+        connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                bridgeExecutor.execute {
+                    runCatching {
+                        val host = IPiperServices.Stub.asInterface(service)
+                            ?: throw IllegalStateException("PiperOS Tool returned an invalid root Binder")
+                        root.set(host.getPiperOSTool())
+                    }.onFailure { failure.set(it.message ?: "PiperOS Tool feature API failed") }
+                    latch.countDown()
+                }
+            }
+            override fun onServiceDisconnected(name: ComponentName?) { failure.set("PiperOS Tool disconnected"); latch.countDown() }
+            override fun onBindingDied(name: ComponentName?) { failure.set("PiperOS Tool binding died"); latch.countDown() }
+            override fun onNullBinding(name: ComponentName?) { failure.set("PiperOS Tool returned no Binder"); latch.countDown() }
+        }
+        val bound = runCatching {
+            bindService(Intent(PiperOSServicesHost.ACTION_BIND_HOST).setPackage(PIPEROS_PACKAGE), connection, BIND_AUTO_CREATE)
+        }.getOrDefault(false)
+        if (!bound) return null
+        var retained = false
+        return try {
+            if (!latch.await(HOST_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                RuntimeLog.add(this, "feature_api · Tool bind timeout")
+                null
+            } else {
+                failure.get()?.let { RuntimeLog.add(this, "feature_api · $it") }
+                root.get()?.also {
+                    // Keep the host Service alive while the caller uses its returned Binder.
+                    retainedRootBindings += connection
+                    retained = true
+                }
+            }
+        } finally {
+            if (!retained) runCatching { unbindService(connection) }
+        }
+    }
+
     private fun failure(message: String) = Bundle().apply {
         putBoolean("ok", false)
         putString("error", message)
     }
 
     companion object {
-        const val SERVICE_VERSION = "1.0.2"
+        const val SERVICE_VERSION = "1.0.3"
         private const val PIPEROS_PACKAGE = "com.piper.os.tool"
+        private const val SDK_PACKAGE = "com.piperostool.sdk"
+        private const val SDK_ROOT_CERT_SHA256 = "3D2A1FDB37E6A8207D411529556928948B68A767D3D7119FF1E03BAA4916B3C4"
         private const val HOST_TIMEOUT_MS = 3_500L
         // SHA-256 of PiperOS Tool's established root certificate; its signing lineage remains trusted.
         private const val HOST_ROOT_CERT_SHA256 = "2146EE0C106ED02C127BCFFF4187C433D9FBDC310B8CE1FE0ED0184B33556B36"

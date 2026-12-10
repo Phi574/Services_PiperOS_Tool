@@ -1,6 +1,6 @@
 # PiperOS Services
 
-PiperOS Services is a separately installed, launcher-hidden companion service for PiperOS Tool. Release 1.0.2.PRE (versionCode 102) delegates runtime health checks to PiperOS SDK and brokers background requests from the signed PiperOS Tool app. Its dashboard is opened from Tool Settings. The Services app targets Android 17 QPR2 (API 37.2) and supports Android 11 (API 30) and newer.
+PiperOS Services is a separately installed, launcher-hidden companion service for PiperOS Tool. Release 1.0.3.PRE (versionCode 103) delegates runtime health checks to PiperOS SDK, brokers authenticated AIDL feature endpoints from the signed PiperOS Tool app, and runs a low-frequency WorkManager signer audit. Its dashboard is opened from Tool Settings. The Services app targets Android 17 QPR2 (API 37.2) and supports Android 11 (API 30) and newer.
 
 ## Three linked repositories
 

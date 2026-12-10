@@ -55,7 +55,7 @@ class MainActivity : Activity() {
         content.addView(label(getString(R.string.app_version), 14f, false, 0xFFB9C8DC.toInt()))
         section(content, "TRẠNG THÁI DỊCH VỤ")
         status = label(getString(R.string.service_checking), 16f, true, Color.WHITE)
-        connectionDetails = label("Services API 1 · đang chờ kiểm tra SDK và PiperOS Tool", 13f, false, 0xFFB9C8DC.toInt())
+        connectionDetails = label("Services API 2 · đang chờ kiểm tra SDK và PiperOS Tool", 13f, false, 0xFFB9C8DC.toInt())
         content.addView(card(status, connectionDetails))
         content.addView(Button(this).apply {
             text = getString(R.string.check_host)
