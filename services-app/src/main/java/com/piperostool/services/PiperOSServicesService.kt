@@ -21,10 +21,14 @@ class PiperOSServicesService : Service() {
     private val binder = object : IPiperServices.Stub() {
         override fun request(operation: String?, payload: Bundle?): Bundle {
             val op = operation.orEmpty()
-            if (op == PiperServicesSdk.OP_HEALTH) return healthResponse()
-            if (!isTrustedSdkRuntime()) return failure("Install the signed PiperOS SDK runtime to use Services")
-            if (!isTrustedPiperOsAppCaller()) return failure("This operation is reserved for the signed PiperOS Tool app")
-            return forwardToPiperOsApp(op, payload ?: Bundle())
+            val result = when {
+                op == PiperServicesSdk.OP_HEALTH -> healthResponse()
+                !isTrustedSdkRuntime() -> failure("Install the signed PiperOS SDK runtime to use Services")
+                !isTrustedPiperOsAppCaller() -> failure("This operation is reserved for the signed PiperOS Tool app")
+                else -> forwardToPiperOsApp(op, payload ?: Bundle())
+            }
+            RuntimeLog.add(this@PiperOSServicesService, "${op.ifBlank { "unknown" }} · ${if (result.getBoolean("ok")) "ok" else "failed"}")
+            return result
         }
     }
 
@@ -34,7 +38,9 @@ class PiperOSServicesService : Service() {
     private fun healthResponse() = Bundle().apply {
         val sdkStatus = PiperSdkRuntimeClient.check(applicationContext)
         val sdkReady = sdkStatus.available
-        putBoolean("ok", sdkReady)
+        val toolStatus = if (sdkReady) forwardToPiperOsApp(PiperServicesSdk.OP_HOST_HEALTH, Bundle()) else failure("SDK is not ready")
+        val toolReady = toolStatus.getBoolean("ok")
+        putBoolean("ok", sdkReady && toolReady)
         putInt("service_api_version", PiperServicesSdk.SERVICE_API_VERSION)
         putString("service_version", SERVICE_VERSION)
         putStringArrayList("capabilities", arrayListOf("phone_assistant", "app_updates"))
@@ -43,6 +49,10 @@ class PiperOSServicesService : Service() {
         putLong("sdk_latency_ms", sdkStatus.latencyMs)
         if (!sdkReady) putString("error", sdkStatus.error ?: "Install the PiperOS SDK runtime to use Services")
         putBoolean("piperostool_host_installed", isPiperOsHostInstalled())
+        putBoolean("piperostool_host_reachable", toolReady)
+        putString("piperostool_host_version", toolStatus.getString("tool_version"))
+        putLong("piperostool_host_latency_ms", toolStatus.getLong("latency_ms", -1L))
+        if (sdkReady && !toolReady) putString("error", toolStatus.getString("error") ?: "PiperOS Tool host is unavailable")
     }
 
     private fun isTrustedSdkRuntime(): Boolean = PiperSdkRuntimeClient.check(applicationContext).available
@@ -109,7 +119,7 @@ class PiperOSServicesService : Service() {
     }
 
     companion object {
-        const val SERVICE_VERSION = "1.0.1.PRE"
+        const val SERVICE_VERSION = "1.0.2"
         private const val PIPEROS_PACKAGE = "com.piper.os.tool"
         private const val HOST_TIMEOUT_MS = 3_500L
         // SHA-256 of PiperOS Tool's established root certificate; its signing lineage remains trusted.

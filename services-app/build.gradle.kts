@@ -11,13 +11,13 @@ val signing = Properties().apply { if (signingFile.isFile) signingFile.inputStre
 
 android {
     namespace = "com.piperostool.services"
-    compileSdk { version = release(37) }
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
     defaultConfig {
         applicationId = "com.piperostool.services"
-        minSdk = 29
+        minSdk = 30
         targetSdk = 37
-        versionCode = 101
-        versionName = "1.0.1.PRE"
+        versionCode = 102
+        versionName = "1.0.2.PRE"
     }
     if (signingFile.isFile) {
         signingConfigs.create("piperRelease") {

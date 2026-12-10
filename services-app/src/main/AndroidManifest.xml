@@ -10,6 +10,7 @@
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".MainActivity" android:exported="true" android:excludeFromRecents="true" />
         <service android:name=".PiperOSServicesService" android:exported="true">
             <intent-filter>
                 <action android:name="com.piper.os.services.action.BIND" />
