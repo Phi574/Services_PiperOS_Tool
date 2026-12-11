@@ -72,7 +72,15 @@ class MainActivity : Activity() {
         content.addView(card(permissions))
         section(content, "LOG THỰC TẾ")
         logOutput = label(RuntimeLog.read(this), 12f, false, 0xFFCBDAEE.toInt()).apply { setTextIsSelectable(true) }
-        content.addView(card(logOutput))
+        val logScroll = ScrollView(this).apply {
+            isFillViewport = false
+            isNestedScrollingEnabled = true
+            addView(logOutput, ViewGroup.LayoutParams(-1, -2))
+        }
+        card().apply {
+            addView(logScroll, LinearLayout.LayoutParams(-1, dp(220)))
+            content.addView(this)
+        }
         setContentView(root)
         RuntimeLog.add(this, "Dashboard mở · Services ${PiperOSServicesService.SERVICE_VERSION}")
         handler.post(refreshLogs)
@@ -107,6 +115,8 @@ class MainActivity : Activity() {
             RuntimeLog.add(this, "Health check · ${if (response.ok) "ok" else "failed"} · ${serviceMs}ms")
         }
     }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun section(parent: LinearLayout, title: String) {
         parent.addView(label(title, 13f, true, 0xFF72A7FF.toInt()), margin(top = 22, bottom = 8))

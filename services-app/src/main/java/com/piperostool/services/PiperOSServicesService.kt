@@ -16,6 +16,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import java.util.UUID
 
 /** Separately signed IPC broker; private PiperOS app data never leaves the host application. */
 class PiperOSServicesService : Service() {
@@ -34,6 +35,11 @@ class PiperOSServicesService : Service() {
                 op == PiperServicesSdk.OP_HEALTH -> failure("Untrusted caller for PiperOS Services health")
                 !isTrustedSdkRuntime() -> failure("Install the signed PiperOS SDK runtime to use Services")
                 !isTrustedPiperOsAppCaller() -> failure("This operation is reserved for the signed PiperOS Tool app")
+                op == PiperServicesSdk.OP_FEATURE_INVOKE -> executeFeatureRequest(payload ?: Bundle())
+                op == PiperServicesSdk.OP_PHONE_ASSISTANT_STATUS -> executeFeatureRequest(featurePayload("phone_assistant", "status", payload))
+                op == PiperServicesSdk.OP_PHONE_ASSISTANT_REFRESH -> executeFeatureRequest(featurePayload("phone_assistant", "refresh", payload))
+                op == PiperServicesSdk.OP_UPDATE_ENQUEUE -> executeAuthorizedHostOperation(op, payload ?: Bundle(), "download")
+                op == PiperServicesSdk.OP_UPDATE_CANCEL -> executeAuthorizedHostOperation(op, payload ?: Bundle(), "cancel")
                 else -> forwardToPiperOsApp(op, payload ?: Bundle())
             }
             RuntimeLog.add(this@PiperOSServicesService, "${op.ifBlank { "unknown" }} · ${if (result.getBoolean("ok")) "ok" else "failed"}")
@@ -156,6 +162,100 @@ class PiperOSServicesService : Service() {
         }
     }
 
+    /** Every feature request is authorized by the separate SDK before the Tool Binder runs it. */
+    private fun executeFeatureRequest(payload: Bundle): Bundle {
+        val feature = PiperServicesSdk.Feature.values().firstOrNull {
+            it.key == payload.getString(PiperServicesSdk.KEY_FEATURE)
+        } ?: return failure("Unknown PiperOS feature")
+        val action = payload.getString(PiperServicesSdk.KEY_ACTION).orEmpty()
+        val arguments = payload.getBundle(PiperServicesSdk.KEY_ARGUMENTS)?.let(::Bundle) ?: Bundle()
+        val operation = if (action == "authorize") arguments.getString(PiperServicesSdk.KEY_OPERATION).orEmpty() else action
+        val requestId = UUID.randomUUID().toString()
+        val grant = PiperSdkRuntimeClient.authorizeOperation(applicationContext, feature.key, operation, requestId)
+        if (!grant.getBoolean("ok") || !grant.getBoolean("authorized") ||
+            grant.getString("request_id") != requestId || grant.getString("feature") != feature.key ||
+            grant.getString("operation") != operation || grant.getInt("sdk_api_version", 0) != PiperSdkRuntimeClient.SDK_API_VERSION) {
+            return failure(grant.getString("error") ?: "PiperOS SDK denied this feature operation")
+        }
+        arguments.putString(PiperServicesSdk.KEY_OPERATION, operation)
+        arguments.putString(PiperServicesSdk.KEY_REQUEST_ID, requestId)
+        arguments.putBoolean(PiperServicesSdk.KEY_AUTHORIZED, true)
+        return forwardFeatureToPiperOsApp(feature, action, arguments)
+    }
+
+    private fun featurePayload(feature: String, action: String, arguments: Bundle?): Bundle = Bundle().apply {
+        putString(PiperServicesSdk.KEY_FEATURE, feature)
+        putString(PiperServicesSdk.KEY_ACTION, action)
+        putBundle(PiperServicesSdk.KEY_ARGUMENTS, Bundle(arguments ?: Bundle()))
+    }
+
+    private fun executeAuthorizedHostOperation(operation: String, payload: Bundle, sdkOperation: String): Bundle {
+        val requestId = UUID.randomUUID().toString()
+        val grant = PiperSdkRuntimeClient.authorizeOperation(applicationContext, "app_updates", sdkOperation, requestId)
+        if (!grant.getBoolean("ok") || !grant.getBoolean("authorized") || grant.getString("request_id") != requestId ||
+            grant.getString("feature") != "app_updates" || grant.getString("operation") != sdkOperation ||
+            grant.getInt("sdk_api_version", 0) != PiperSdkRuntimeClient.SDK_API_VERSION) {
+            return failure(grant.getString("error") ?: "PiperOS SDK denied this update request")
+        }
+        payload.putString(PiperServicesSdk.KEY_OPERATION, sdkOperation)
+        payload.putString(PiperServicesSdk.KEY_REQUEST_ID, requestId)
+        payload.putBoolean(PiperServicesSdk.KEY_AUTHORIZED, true)
+        return forwardToPiperOsApp(operation, payload)
+    }
+
+    private fun forwardFeatureToPiperOsApp(
+        feature: PiperServicesSdk.Feature,
+        action: String,
+        arguments: Bundle
+    ): Bundle {
+        val latch = CountDownLatch(1)
+        val result = AtomicReference<Bundle?>(null)
+        lateinit var connection: ServiceConnection
+        connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                bridgeExecutor.execute {
+                    val response = runCatching {
+                        val host = IPiperServices.Stub.asInterface(service)
+                            ?: throw IllegalStateException("PiperOS Tool returned an invalid bridge")
+                        val root = host.getPiperOSTool()
+                            ?: throw IllegalStateException("PiperOS Tool feature Binder is unavailable")
+                        if (root.apiVersion < PIPEROS_TOOL_API_VERSION) {
+                            throw IllegalStateException("PiperOS Tool feature API is too old")
+                        }
+                        val invoke: (String, Bundle) -> Bundle = when (feature) {
+                            PiperServicesSdk.Feature.AUTHENTICATION -> { a, b -> root.authentication.invoke(a, b) }
+                            PiperServicesSdk.Feature.BROWSER -> { a, b -> root.browser.invoke(a, b) }
+                            PiperServicesSdk.Feature.QR -> { a, b -> root.qr.invoke(a, b) }
+                            PiperServicesSdk.Feature.MEDIA -> { a, b -> root.media.invoke(a, b) }
+                            PiperServicesSdk.Feature.TWO_FACTOR -> { a, b -> root.twoFactor.invoke(a, b) }
+                            PiperServicesSdk.Feature.FAKE_MAP_GPS -> { a, b -> root.fakeMapGps.invoke(a, b) }
+                            PiperServicesSdk.Feature.VIEW_REMOTE -> { a, b -> root.viewRemote.invoke(a, b) }
+                            PiperServicesSdk.Feature.ADB -> { a, b -> root.adb.invoke(a, b) }
+                            PiperServicesSdk.Feature.FILES -> { a, b -> root.files.invoke(a, b) }
+                            PiperServicesSdk.Feature.PHONE_ASSISTANT -> { a, b -> root.phoneAssistant.invoke(a, b) }
+                        }
+                        invoke(action, Bundle(arguments))
+                    }.getOrElse { failure(it.message ?: "PiperOS feature Binder request failed") }
+                    result.set(response)
+                    latch.countDown()
+                }
+            }
+            override fun onServiceDisconnected(name: ComponentName?) { result.set(failure("PiperOS Tool disconnected")); latch.countDown() }
+            override fun onBindingDied(name: ComponentName?) { result.set(failure("PiperOS Tool binding died")); latch.countDown() }
+            override fun onNullBinding(name: ComponentName?) { result.set(failure("PiperOS Tool returned no feature Binder")); latch.countDown() }
+        }
+        val bound = runCatching {
+            bindService(Intent(PiperOSServicesHost.ACTION_BIND_HOST).setPackage(PIPEROS_PACKAGE), connection, BIND_AUTO_CREATE)
+        }.getOrDefault(false)
+        if (!bound) return failure("PiperOS Tool is not installed or its feature Binder is unavailable")
+        return try {
+            if (!latch.await(HOST_TIMEOUT_MS, TimeUnit.MILLISECONDS)) failure("Timed out waiting for the PiperOS feature operation")
+            else result.get() ?: failure("PiperOS Tool returned no feature result")
+        } finally {
+            runCatching { unbindService(connection) }
+        }
+    }
+
     private fun forwardToPiperOsRoot(): IPiperOSTool? {
         val latch = CountDownLatch(1)
         val root = AtomicReference<IPiperOSTool?>(null)
@@ -204,7 +304,9 @@ class PiperOSServicesService : Service() {
     }
 
     companion object {
-        const val SERVICE_VERSION = "1.0.3"
+        const val SERVICE_VERSION = "1.0.4"
+        private const val PIPEROS_TOOL_API_VERSION = 2
+        const val SDK_API_VERSION = 2
         private const val PIPEROS_PACKAGE = "com.piper.os.tool"
         private const val SDK_PACKAGE = "com.piperostool.sdk"
         private const val SDK_ROOT_CERT_SHA256 = "3D2A1FDB37E6A8207D411529556928948B68A767D3D7119FF1E03BAA4916B3C4"

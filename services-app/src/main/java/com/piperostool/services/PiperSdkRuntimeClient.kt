@@ -18,7 +18,7 @@ internal object PiperSdkRuntimeClient {
     private const val SDK_BIND_ACTION = "com.piper.os.sdk.action.BIND_RUNTIME"
     private const val SDK_SERVICE_CLASS = "com.piperostool.sdkdemo.PiperSdkRuntimeService"
     private const val SDK_ROOT_CERT_SHA256 = "3D2A1FDB37E6A8207D411529556928948B68A767D3D7119FF1E03BAA4916B3C4"
-    private const val SDK_API_VERSION = 1
+    const val SDK_API_VERSION = 2
     private const val BIND_RETRY_DELAY_MS = 250L
 
     data class Status(val available: Boolean, val version: String? = null, val error: String? = null, val latencyMs: Long = 0L)
@@ -46,9 +46,9 @@ internal object PiperSdkRuntimeClient {
                     .getOrElse { Bundle().apply { putBoolean("ok", false); putString("error", it.message) } }
                 val api = response.getInt("sdk_api_version", 0)
                 val version = response.getString("sdk_version")
-                val ok = response.getBoolean("ok") && api == SDK_API_VERSION && isVersionAtLeast(version, "1.0.3")
+                val ok = response.getBoolean("ok") && api == SDK_API_VERSION && isVersionAtLeast(version, "1.0.4")
                 finish(Status(ok, version,
-                    if (ok) null else response.getString("error") ?: "PiperOS SDK 1.0.3 or newer is required"))
+                    if (ok) null else response.getString("error") ?: "PiperOS SDK 1.0.4 or newer is required"))
             }
             override fun onServiceDisconnected(name: ComponentName?) = finish(Status(false, error = "PiperOS SDK disconnected"))
             override fun onBindingDied(name: ComponentName?) = finish(Status(false, error = "PiperOS SDK binding died"))
@@ -77,6 +77,56 @@ internal object PiperSdkRuntimeClient {
             return Status(false, error = "PiperOS SDK runtime timed out", latencyMs = android.os.SystemClock.elapsedRealtime() - started)
         }
         return result
+    }
+
+    /** Every feature operation gets a fresh SDK authorization over Binder; no UI-only cached approval. */
+    fun authorizeOperation(context: Context, feature: String, operation: String, requestId: String): Bundle {
+        val started = android.os.SystemClock.elapsedRealtime()
+        if (!isTrustedPackage(context)) return denied("PiperOS SDK is missing or its signing identity does not match")
+        val latch = CountDownLatch(1)
+        val finished = AtomicBoolean(false)
+        val bound = AtomicBoolean(false)
+        var result = denied("PiperOS SDK authorization timed out")
+        lateinit var connection: ServiceConnection
+        fun finish(value: Bundle) {
+            if (!finished.compareAndSet(false, true)) return
+            result = value
+            if (bound.compareAndSet(true, false)) runCatching { context.unbindService(connection) }
+            latch.countDown()
+        }
+        connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                val response = runCatching {
+                    val runtime = IPiperSdkRuntime.Stub.asInterface(binder)
+                        ?: throw IllegalStateException("SDK returned no Binder")
+                    runtime.authorizeOperation(feature, operation, requestId)
+                }.getOrElse { denied(it.message ?: "SDK rejected this feature operation") }
+                val ok = response.getBoolean("ok") && response.getBoolean("authorized") &&
+                    response.getString("request_id") == requestId &&
+                    response.getString("feature") == feature && response.getString("operation") == operation &&
+                    response.getInt("sdk_api_version", 0) == SDK_API_VERSION &&
+                    isVersionAtLeast(response.getString("sdk_version"), "1.0.4")
+                finish(if (ok) response else denied(response.getString("error") ?: "SDK authorization did not match this request"))
+            }
+            override fun onServiceDisconnected(name: ComponentName?) = finish(denied("PiperOS SDK disconnected"))
+            override fun onBindingDied(name: ComponentName?) = finish(denied("PiperOS SDK binding died"))
+            override fun onNullBinding(name: ComponentName?) = finish(denied("PiperOS SDK returned no authorization endpoint"))
+        }
+        val intent = Intent(SDK_BIND_ACTION).setComponent(ComponentName(SDK_PACKAGE, SDK_SERVICE_CLASS))
+        val didBind = runCatching { context.bindService(intent, connection, Context.BIND_AUTO_CREATE) }.getOrDefault(false)
+        if (!didBind) return denied("PiperOS SDK could not bind its authorization endpoint")
+        bound.set(true)
+        if (!latch.await(3_000L, TimeUnit.MILLISECONDS)) {
+            if (bound.compareAndSet(true, false)) runCatching { context.unbindService(connection) }
+            return denied("PiperOS SDK authorization timed out after ${android.os.SystemClock.elapsedRealtime() - started} ms")
+        }
+        return result
+    }
+
+    private fun denied(reason: String) = Bundle().apply {
+        putBoolean("ok", false)
+        putBoolean("authorized", false)
+        putString("error", reason)
     }
 
     private fun isVersionAtLeast(actual: String?, minimum: String): Boolean {
