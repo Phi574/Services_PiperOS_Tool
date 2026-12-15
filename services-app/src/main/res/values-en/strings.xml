@@ -1,0 +1,4 @@
+<resources>
+    <string name="turbo_sound_channel">Turbo Sound</string>
+    <string name="turbo_sound_active">Audio processing active</string>
+</resources>

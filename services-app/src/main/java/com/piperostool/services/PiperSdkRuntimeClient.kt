@@ -46,6 +46,8 @@ internal object PiperSdkRuntimeClient {
                     .getOrElse { Bundle().apply { putBoolean("ok", false); putString("error", it.message) } }
                 val api = response.getInt("sdk_api_version", 0)
                 val version = response.getString("sdk_version")
+                // Keep existing Services operations compatible with the prior SDK release.
+                // Only Turbo Sound needs the new SDK capability, checked per request below.
                 val ok = response.getBoolean("ok") && api == SDK_API_VERSION && isVersionAtLeast(version, "1.0.4")
                 finish(Status(ok, version,
                     if (ok) null else response.getString("error") ?: "PiperOS SDK 1.0.4 or newer is required"))
@@ -101,11 +103,12 @@ internal object PiperSdkRuntimeClient {
                         ?: throw IllegalStateException("SDK returned no Binder")
                     runtime.authorizeOperation(feature, operation, requestId)
                 }.getOrElse { denied(it.message ?: "SDK rejected this feature operation") }
+                val minimumSdk = if (feature == "turbo_sound") "1.0.5.PRE" else "1.0.4"
                 val ok = response.getBoolean("ok") && response.getBoolean("authorized") &&
                     response.getString("request_id") == requestId &&
                     response.getString("feature") == feature && response.getString("operation") == operation &&
                     response.getInt("sdk_api_version", 0) == SDK_API_VERSION &&
-                    isVersionAtLeast(response.getString("sdk_version"), "1.0.4")
+                    isVersionAtLeast(response.getString("sdk_version"), minimumSdk)
                 finish(if (ok) response else denied(response.getString("error") ?: "SDK authorization did not match this request"))
             }
             override fun onServiceDisconnected(name: ComponentName?) = finish(denied("PiperOS SDK disconnected"))

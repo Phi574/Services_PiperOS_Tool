@@ -1,6 +1,9 @@
 package com.piperostool.services
 
 import android.app.Service
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
@@ -60,12 +63,37 @@ class PiperOSServicesService : Service() {
     override fun onBind(intent: Intent?): IBinder? =
         if (intent?.action == PiperServicesSdk.ACTION_BIND) binder else null
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val notifications = getSystemService(NotificationManager::class.java)
+        val channel = NotificationChannel("turbo_sound", getString(R.string.turbo_sound_channel), NotificationManager.IMPORTANCE_LOW)
+        notifications.createNotificationChannel(channel)
+        val notification = Notification.Builder(this, "turbo_sound")
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle(getString(R.string.turbo_sound_channel))
+            .setContentText(getString(R.string.turbo_sound_active))
+            .setOngoing(true)
+            .build()
+        startForeground(4103, notification)
+        if (!getSharedPreferences("turbo_sound_core", MODE_PRIVATE).getBoolean("enabled", false)) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        if (!TurboSoundEngine.restore(applicationContext)) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        return START_STICKY
+    }
+
     override fun onDestroy() {
         retainedRootBindings.toList().forEach { connection ->
             runCatching { unbindService(connection) }
         }
         retainedRootBindings.clear()
         bridgeExecutor.shutdownNow()
+        TurboSoundEngine.release()
         super.onDestroy()
     }
 
@@ -77,7 +105,9 @@ class PiperOSServicesService : Service() {
         putBoolean("ok", sdkReady && toolReady)
         putInt("service_api_version", PiperServicesSdk.SERVICE_API_VERSION)
         putString("service_version", SERVICE_VERSION)
-        putStringArrayList("capabilities", arrayListOf("phone_assistant", "app_updates"))
+        putString("runtime_mode", "binder_on_demand")
+        putInt("background_contract_revision", 1)
+        putStringArrayList("capabilities", arrayListOf("phone_assistant", "app_updates", "turbo_sound"))
         putBoolean("sdk_runtime_installed", sdkReady)
         putString("sdk_version", sdkStatus.version)
         putLong("sdk_latency_ms", sdkStatus.latencyMs)
@@ -180,6 +210,34 @@ class PiperOSServicesService : Service() {
         arguments.putString(PiperServicesSdk.KEY_OPERATION, operation)
         arguments.putString(PiperServicesSdk.KEY_REQUEST_ID, requestId)
         arguments.putBoolean(PiperServicesSdk.KEY_AUTHORIZED, true)
+        if (feature == PiperServicesSdk.Feature.TURBO_SOUND && action == "authorize") {
+            return Bundle().apply {
+                putBoolean("ok", true)
+                putBoolean("authorized", true)
+                putString("feature", feature.key)
+                putString("operation", operation)
+                putString(PiperServicesSdk.KEY_REQUEST_ID, requestId)
+            }
+        }
+        if (feature == PiperServicesSdk.Feature.TURBO_SOUND && action != "authorize") {
+            val result = try {
+                TurboSoundEngine.execute(applicationContext, action, arguments)
+            } catch (error: Exception) {
+                android.util.Log.e("TurboSound", "Operation failed: $action", error)
+                return failure(error.message ?: "Turbo Sound could not apply this operation")
+            }
+            if (result.getBoolean("ok") && action == "enable" && result.getBoolean("enabled")) {
+                val started = runCatching {
+                    startForegroundService(Intent(applicationContext, PiperOSServicesService::class.java))
+                    true
+                }.getOrDefault(false)
+                if (!started) result.putBoolean("background_persistence_limited", true)
+            } else if (result.getBoolean("ok") && action in setOf("enable", "configure", "reset") && !result.getBoolean("enabled")) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+            return result
+        }
         return forwardFeatureToPiperOsApp(feature, action, arguments)
     }
 
@@ -233,6 +291,7 @@ class PiperOSServicesService : Service() {
                             PiperServicesSdk.Feature.ADB -> { a, b -> root.adb.invoke(a, b) }
                             PiperServicesSdk.Feature.FILES -> { a, b -> root.files.invoke(a, b) }
                             PiperServicesSdk.Feature.PHONE_ASSISTANT -> { a, b -> root.phoneAssistant.invoke(a, b) }
+                            PiperServicesSdk.Feature.TURBO_SOUND -> { _, _ -> failure("Turbo Sound must execute inside PiperOS Services") }
                         }
                         invoke(action, Bundle(arguments))
                     }.getOrElse { failure(it.message ?: "PiperOS feature Binder request failed") }
@@ -304,7 +363,7 @@ class PiperOSServicesService : Service() {
     }
 
     companion object {
-        const val SERVICE_VERSION = "1.0.4"
+        const val SERVICE_VERSION = "1.0.5.PRE"
         private const val PIPEROS_TOOL_API_VERSION = 2
         const val SDK_API_VERSION = 2
         private const val PIPEROS_PACKAGE = "com.piper.os.tool"

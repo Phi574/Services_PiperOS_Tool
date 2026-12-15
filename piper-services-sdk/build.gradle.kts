@@ -23,7 +23,7 @@ publishing {
         create<MavenPublication>("release") {
             groupId = "com.piperostool"
             artifactId = "piperos-services-sdk"
-            version = "1.0.4"
+            version = "1.0.5.PRE"
             afterEvaluate { from(components["release"]) }
         }
     }

@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">PiperOS Services</string>
-    <string name="app_version">Services 1.0.4</string>
+    <string name="app_version">Services 1.0.5.PRE</string>
     <string name="check_host">Kiểm tra PiperOS Tool</string>
     <string name="service_not_checked">Chưa kiểm tra dịch vụ</string>
     <string name="service_checking">Đang kiểm tra…</string>
@@ -9,4 +9,6 @@
     <string name="service_available">Services %1$s đang chạy; PiperOS Tool %2$s.</string>
     <string name="service_unavailable">Dịch vụ hiện chưa sẵn sàng: %1$s</string>
     <string name="unknown_error">lỗi không xác định</string>
+    <string name="turbo_sound_channel">Âm thanh Turbo</string>
+    <string name="turbo_sound_active">Đang xử lý âm thanh</string>
 </resources>
