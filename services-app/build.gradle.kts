@@ -16,8 +16,8 @@ android {
         applicationId = "com.piperostool.services"
         minSdk = 30
         targetSdk = 37
-        versionCode = 105
-        versionName = "1.0.5.PRE"
+        versionCode = 106
+        versionName = "1.0.6.PRE"
     }
     if (signingFile.isFile) {
         signingConfigs.create("piperRelease") {
@@ -33,7 +33,7 @@ android {
     }
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
             if (signingFile.isFile) signingConfig = signingConfigs.getByName("piperRelease")
         }
     }
@@ -49,4 +49,6 @@ dependencies {
     implementation(project(":piper-services-sdk"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.work.runtime.ktx)
+    implementation(platform("com.google.firebase:firebase-bom:35.0.1"))
+    implementation("com.google.firebase:firebase-auth")
 }

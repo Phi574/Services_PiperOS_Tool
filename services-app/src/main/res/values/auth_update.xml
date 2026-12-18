@@ -1,0 +1,3 @@
+<resources>
+    <string name="auth_tool_update_required">Vui lòng cập nhật PiperOS Tool lên 4.0.4 để sử dụng cách đăng nhập mới.</string>
+</resources>

@@ -1,0 +1,3 @@
+<resources>
+    <string name="auth_tool_update_required">Update PiperOS Tool to 4.0.4 to use the new sign-in flow.</string>
+</resources>

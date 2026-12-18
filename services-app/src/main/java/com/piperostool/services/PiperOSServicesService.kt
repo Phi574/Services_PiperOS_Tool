@@ -32,6 +32,7 @@ class PiperOSServicesService : Service() {
     private val retainedRootBindings = ConcurrentHashMap.newKeySet<ServiceConnection>()
     private val binder = object : IPiperServices.Stub() {
         override fun request(operation: String?, payload: Bundle?): Bundle {
+            if (!RuntimeIdentity.verified(this@PiperOSServicesService)) return failure("Services signing identity is invalid")
             val op = operation.orEmpty()
             val result = when {
                 op == PiperServicesSdk.OP_HEALTH && isTrustedHealthCaller() -> healthResponse()
@@ -50,6 +51,7 @@ class PiperOSServicesService : Service() {
         }
 
         override fun getPiperOSTool(): IPiperOSTool? {
+            if (!RuntimeIdentity.verified(this@PiperOSServicesService)) return null
             if (!isTrustedSdkRuntime() || !isTrustedPiperOsAppCaller()) {
                 RuntimeLog.add(this@PiperOSServicesService, "feature_api · denied")
                 return null
@@ -210,6 +212,14 @@ class PiperOSServicesService : Service() {
         arguments.putString(PiperServicesSdk.KEY_OPERATION, operation)
         arguments.putString(PiperServicesSdk.KEY_REQUEST_ID, requestId)
         arguments.putBoolean(PiperServicesSdk.KEY_AUTHORIZED, true)
+        if (feature == PiperServicesSdk.Feature.AUTHENTICATION && action == "lookup_email") {
+            return PiperAccountLookup.execute(applicationContext, arguments)
+        }
+        if (feature == PiperServicesSdk.Feature.AUTHENTICATION && action == "authorize" &&
+            operation in setOf("sign_in", "sign_up", "password_reset") && requiresNewTool()) {
+            showToolUpdateNotice()
+            return failure("PiperOS Tool 4.0.4 or newer is required for the new sign-in flow")
+        }
         if (feature == PiperServicesSdk.Feature.TURBO_SOUND && action == "authorize") {
             return Bundle().apply {
                 putBoolean("ok", true)
@@ -240,6 +250,25 @@ class PiperOSServicesService : Service() {
         }
         return forwardFeatureToPiperOsApp(feature, action, arguments)
     }
+
+    private fun requiresNewTool(): Boolean = runCatching {
+        val info = packageManager.getPackageInfo("com.piper.os.tool", 0)
+        if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode < 129L else info.versionCode < 129
+    }.getOrDefault(false)
+
+    private fun showToolUpdateNotice() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        synchronized(this) {
+            if (lastUpdateNotice != 0L && now - lastUpdateNotice < 30_000L) return
+            lastUpdateNotice = now
+        }
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            android.widget.Toast.makeText(applicationContext, R.string.auth_tool_update_required,
+                android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private var lastUpdateNotice = 0L
 
     private fun featurePayload(feature: String, action: String, arguments: Bundle?): Bundle = Bundle().apply {
         putString(PiperServicesSdk.KEY_FEATURE, feature)
@@ -363,7 +392,7 @@ class PiperOSServicesService : Service() {
     }
 
     companion object {
-        const val SERVICE_VERSION = "1.0.5.PRE"
+        const val SERVICE_VERSION = "1.0.6.PRE"
         private const val PIPEROS_TOOL_API_VERSION = 2
         const val SDK_API_VERSION = 2
         private const val PIPEROS_PACKAGE = "com.piper.os.tool"
